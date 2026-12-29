@@ -27,7 +27,7 @@ module.exports = NodeHelper.create({
 
         try {
             let retryCount = 0;
-            const maxRetries = 1;
+            const maxRetries = 4;
 
             while (retryCount <= maxRetries) {
                 try {
@@ -68,21 +68,24 @@ module.exports = NodeHelper.create({
 
                 } catch (error) {
                     if (error.rateLimit && retryCount < maxRetries) {
-                        console.error(
-                            `FilterMonitor: ✗ Rate limit hit (Retry ${retryCount + 1}/${maxRetries})`
-                        );
+                        // Zufällige Wartezeit, damit Module mit demselben Key
+                        // nicht immer wieder gleichzeitig anfragen
+                        const wait =
+                            (2000 + Math.random() * 3000) * (retryCount + 1);
                         console.log(
-                            "FilterMonitor: Waiting 11 seconds before retry..."
+                            `FilterMonitor: Rate limit hit, retry ${retryCount + 1}/${maxRetries} in ${(wait / 1000).toFixed(1)} seconds...`
                         );
-                        await new Promise(r => setTimeout(r, 11000));
+                        await new Promise(r => setTimeout(r, wait));
                         retryCount++;
                         continue;
                     }
 
                     if (error.rateLimit) {
+                        // Kein Update senden: die Anzeige behält den letzten Wert
                         console.error(
-                            "FilterMonitor: ✗ Rate limit hit - no more retries"
+                            "FilterMonitor: ✗ Rate limit hit - no more retries, keeping previous value"
                         );
+                        break;
                     } else {
                         console.error(
                             "FilterMonitor: ✗ Fetch error:",

@@ -30,9 +30,6 @@ module.exports = NodeHelper.create({
             const maxRetries = 1;
 
             while (retryCount <= maxRetries) {
-                const controller = new AbortController();
-                const timeout = setTimeout(() => controller.abort(), 10000);
-
                 try {
                     console.log(
                         `FilterMonitor: Fetching status for ${
@@ -41,35 +38,21 @@ module.exports = NodeHelper.create({
                         }...`
                     );
 
-                    const body = new URLSearchParams({
-                        id: this.config.shellyDevice.id,
-                        auth_key: this.config.shellyDevice.authKey
-                    }).toString();
-
-                    const response = await fetch(
-                        `${this.config.shellyDevice.serverUri}/device/status`,
-                        {
-                            method: "POST",
-                            headers: {
-                                "Content-Type":
-                                    "application/x-www-form-urlencoded"
-                            },
-                            body,
-                            signal: controller.signal
-                        }
+                    const { id, serverUri, authKey } = this.config.shellyDevice;
+                    const [device] = await this.requestShellyStates(
+                        serverUri,
+                        authKey,
+                        [id]
                     );
 
-                    clearTimeout(timeout);
-
-                    if (!response.ok) {
-                        if (response.status === 429) {
-                            throw { rateLimit: true };
-                        }
-                        throw new Error(`HTTP error ${response.status}`);
+                    if (!device) {
+                        throw new Error(`Device ${id} not found in Shelly Cloud`);
+                    }
+                    if (!device.online) {
+                        throw new Error(`Device ${id} is offline`);
                     }
 
-                    const json = await response.json();
-                    const power = this.parsePower(json);
+                    const power = this.parsePower(device.status);
 
                     console.log(
                         `FilterMonitor: ✓ Successfully fetched ${
@@ -84,8 +67,6 @@ module.exports = NodeHelper.create({
                     break; // Erfolg
 
                 } catch (error) {
-                    clearTimeout(timeout);
-
                     if (error.rateLimit && retryCount < maxRetries) {
                         console.error(
                             `FilterMonitor: ✗ Rate limit hit (Retry ${retryCount + 1}/${maxRetries})`
@@ -101,10 +82,6 @@ module.exports = NodeHelper.create({
                     if (error.rateLimit) {
                         console.error(
                             "FilterMonitor: ✗ Rate limit hit - no more retries"
-                        );
-                    } else if (error.name === "AbortError") {
-                        console.error(
-                            "FilterMonitor: ✗ Request timed out"
                         );
                     } else {
                         console.error(
@@ -126,8 +103,57 @@ module.exports = NodeHelper.create({
         }
     },
 
-    parsePower: function (data) {
-        const status = data?.data?.device_status;
+    // Shelly Cloud Control API v2: liest den Status von bis zu 10 Geräten
+    // https://shelly-api-docs.shelly.cloud/cloud-control-api/communication-v2
+    requestShellyStates: async function (serverUri, authKey, ids) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 10000);
+
+        try {
+            const response = await fetch(
+                `${serverUri.replace(/\/+$/, "")}/v2/devices/api/get?auth_key=${encodeURIComponent(authKey)}`,
+                {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        ids,
+                        select: ["status"],
+                        pick: {
+                            status: ["relays", "meters", "lights", "switch:0", "pm1:0"]
+                        }
+                    }),
+                    signal: controller.signal
+                }
+            );
+
+            const text = await response.text();
+
+            if (!response.ok) {
+                const error = new Error(
+                    `HTTP error ${response.status}: ${text.slice(0, 200)}`
+                );
+                // Shelly meldet zu viele Anfragen als 429 oder als 401 "max_req"
+                error.rateLimit =
+                    response.status === 429 || text.includes("max_req");
+                throw error;
+            }
+
+            const devices = JSON.parse(text);
+            if (!Array.isArray(devices)) {
+                throw new Error("Unexpected response from Shelly Cloud");
+            }
+            return devices;
+        } catch (error) {
+            if (error.name === "AbortError") {
+                throw new Error("Request timed out");
+            }
+            throw error;
+        } finally {
+            clearTimeout(timeout);
+        }
+    },
+
+    parsePower: function (status) {
         if (!status) return null;
 
         // Unterstützt alle Shelly-Gerätetypen
